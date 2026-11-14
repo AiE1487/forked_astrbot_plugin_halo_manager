@@ -28,5 +28,17 @@
     "title": "注册评论删除工具",
     "description": "开启后额外注册 AI 工具：删除评论 (delete_blog_comment)。删除评论会连带删除其下所有回复，且需要 Token 所属账号拥有评论管理权限（如超级管理员）。修改后需重载插件生效。",
     "default": false
+  },
+  "enable_file_tools": {
+    "type": "bool",
+    "title": "注册本地 Markdown 文件发布工具",
+    "description": "开启后额外注册 AI 工具：发布本地文件 (publish_blog_post_from_file)，读取 Markdown 文件并发布为博客文章。出于安全考虑默认关闭，且仅允许读取「文件发布根目录」之下的 .md/.markdown 文件，防止本地敏感文件被对话内容诱导外发。修改后需重载插件生效。",
+    "default": false
+  },
+  "file_publish_root": {
+    "type": "string",
+    "title": "文件发布根目录 (file_publish_root)",
+    "description": "允许 publish_blog_post_from_file 读取的根目录（绝对路径，如 D:\\blog\\drafts）。文件路径必须位于该目录之下（填相对路径时按此目录解析）；留空时即使开启开关也无法读取文件。开启后修改本项无需重载插件。",
+    "default": ""
   }
 }

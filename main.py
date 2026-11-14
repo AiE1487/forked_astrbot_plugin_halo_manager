@@ -3,6 +3,7 @@ import json
 import re
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import quote
 import aiohttp
 from typing import Any, Dict, Optional
@@ -76,6 +77,9 @@ CONTENT_COMMENTS = f"/apis/{API_CONTENT}/comments"
 LIST_PAGE_SIZE = 4
 # 读取文章全文时的截断长度（Markdown 源文字符数）
 POST_CONTENT_MAX_CHARS = 4000
+# 文件发布工具（publish_blog_post_from_file）的读取限制：扩展名白名单与文件大小上限
+FILE_PUBLISH_EXTENSIONS = (".md", ".markdown")
+FILE_PUBLISH_MAX_BYTES = 1_000_000
 
 
 CONFIG_HALO_URL = "halo_url"
@@ -83,6 +87,8 @@ CONFIG_HALO_TOKEN = "halo_token"
 CONFIG_HALO_OWNER = "halo_owner"
 CONFIG_ENABLE_MOMENTS = "enable_moments_tools"
 CONFIG_ENABLE_DELETE = "enable_delete_tools"
+CONFIG_ENABLE_FILE = "enable_file_tools"
+CONFIG_FILE_PUBLISH_ROOT = "file_publish_root"
 
 
 def _build_console_draft_payload(
@@ -242,6 +248,51 @@ class PublishBlogPostTool(FunctionTool[AstrAgentContext]):
             event,
             title=kwargs.get("title", ""),
             content=kwargs.get("content", ""),
+            slug=kwargs.get("slug", ""),
+        )
+
+
+@dataclass
+class PublishBlogPostFromFileTool(FunctionTool[AstrAgentContext]):
+    """读取本地 Markdown 文件并发布为博客文章（受 enable_file_tools 开关与 file_publish_root 白名单约束）。"""
+
+    plugin: Any = Field(default=None, exclude=True)
+    name: str = "publish_blog_post_from_file"
+    description: str = (
+        "读取本地 Markdown 文件（.md/.markdown）并把文件内容发布为一篇新的博客文章。"
+        "仅能读取插件配置「文件发布根目录」之下的文件；调用前需与用户确认该文件确为要发布的文章。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "file_path": {
+                    "type": "string",
+                    "description": "Markdown 文件路径：绝对路径（必须在「文件发布根目录」之内），或相对该目录的相对路径。",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "可选，文章标题。不填则取文件内首个一级标题（# 开头），再退回文件名。",
+                },
+                "slug": {
+                    "type": "string",
+                    "description": "可选，URL 路径别名。不填则由文件名生成；文件名含中文时建议显式给出英文 slug。",
+                },
+            },
+            "required": ["file_path"],
+        }
+    )
+
+    async def call(
+        self, context: ContextWrapper[AstrAgentContext], **kwargs
+    ) -> ToolExecResult:
+        if self.plugin is None:
+            return "error: plugin not initialized"
+        event = context.context.event
+        return await self.plugin._llm_publish_post_from_file(
+            event,
+            file_path=kwargs.get("file_path", ""),
+            title=kwargs.get("title", ""),
             slug=kwargs.get("slug", ""),
         )
 
@@ -622,7 +673,7 @@ class DeleteBlogCommentTool(FunctionTool[AstrAgentContext]):
     "astrbot_plugin_halo_manager",
     "AiE1487",
     "Halo 2.x 博客管理插件",
-    "1.4.1",
+    "1.4.2",
     "https://github.com/AiE1487/forked_astrbot_plugin_halo_manager"
 )
 class HaloManager(Star):
@@ -637,6 +688,8 @@ class HaloManager(Star):
         self.enable_moments = bool(self.config.get(CONFIG_ENABLE_MOMENTS, False))
         # 评论删除工具开关（破坏性操作，默认关闭；修改后需重载插件）
         self.enable_delete = bool(self.config.get(CONFIG_ENABLE_DELETE, False))
+        # 本地 Markdown 文件发布工具开关（读取本地文件属高危能力，默认关闭；修改后需重载插件）
+        self.enable_file_publish = bool(self.config.get(CONFIG_ENABLE_FILE, False))
         self._cached_owner: Optional[str] = None  # 通过 token 拉取到的当前用户名，避免重复请求
         self._validated_owner: Optional[str] = None  # 已通过存在性校验的文章发送账号，避免重复请求
         if not self.base_url or not self.token:
@@ -668,6 +721,11 @@ class HaloManager(Star):
             logger.info(
                 "已开启瞬间功能，额外注册 LLM 工具: publish_blog_moment / list_blog_moments / delete_blog_moment"
             )
+        if self.enable_file_publish:
+            # 读取本地文件属高危能力（可能被对话内容诱导外发敏感文件），默认不注册；
+            # 仅允许读取 file_publish_root 白名单目录下的 Markdown 文件
+            tools.append(PublishBlogPostFromFileTool(plugin=self))
+            logger.info("已开启本地文件发布功能，额外注册 LLM 工具: publish_blog_post_from_file")
         self.context.add_llm_tools(*tools)
 
     # ================= 辅助函数 =================
@@ -958,6 +1016,66 @@ class HaloManager(Star):
         slug: str = "",
     ) -> str:
         return await self._publish_article(title=title, content=content, slug=slug)
+
+    async def _llm_publish_post_from_file(
+        self,
+        event: AstrMessageEvent,
+        file_path: str,
+        title: str = "",
+        slug: str = "",
+    ) -> str:
+        """读取「文件发布根目录」白名单下的本地 Markdown 文件并发布为文章，返回结果文本。
+
+        仅 enable_file_tools 开启时注册；file_publish_root 实时读取（WebUI 改配置无需重载）。
+        """
+        if not self.enable_file_publish:
+            return "❌ 文件发布功能未开启，请先在插件配置中开启「注册本地 Markdown 文件发布工具」并重载插件。"
+        root_cfg = str(self.config.get(CONFIG_FILE_PUBLISH_ROOT) or "").strip()
+        if not root_cfg:
+            return (
+                "❌ 文件发布功能未配置「文件发布根目录」，无法读取本地文件。"
+                "请在插件配置中填写允许读取的根目录（绝对路径），填写后无需重载即可生效。"
+            )
+        if not (file_path or "").strip():
+            return "❌ 缺少文件路径参数 file_path。"
+        root = Path(root_cfg).expanduser().resolve()
+        if not root.is_dir():
+            return f"❌ 配置的「文件发布根目录」不存在或不是目录: {root}"
+        candidate = Path(file_path.strip()).expanduser()
+        # 绝对路径必须落在根目录之下，防止对话内容诱导读取/外发本地任意文件
+        resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+        if not resolved.is_relative_to(root):
+            return (
+                f"❌ 拒绝读取 {resolved}：文件发布工具仅允许读取「文件发布根目录」({root}) 之下的 "
+                f"{', '.join(FILE_PUBLISH_EXTENSIONS)} 文件。"
+            )
+        if resolved.suffix.lower() not in FILE_PUBLISH_EXTENSIONS:
+            return f"❌ 仅支持 {', '.join(FILE_PUBLISH_EXTENSIONS)} 文件: {resolved.name}"
+        if not resolved.is_file():
+            return f"❌ 文件不存在: {resolved}"
+        try:
+            size = resolved.stat().st_size
+            if size > FILE_PUBLISH_MAX_BYTES:
+                return f"❌ 文件过大（{size} 字节，上限 {FILE_PUBLISH_MAX_BYTES}）: {resolved.name}"
+            raw = resolved.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as e:
+            return f"❌ 读取文件失败: {e}"
+        raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+        if not raw.strip():
+            return f"❌ 文件内容为空: {resolved.name}"
+        # 标题：显式参数 > 文件内首个一级标题 > 文件名；slug：显式参数 > 文件名（中文文件名会被清洗成 post-<时间戳>）
+        final_title = (title or "").strip()
+        if not final_title:
+            for line in raw.split("\n"):
+                m = re.match(r"^#\s+(.+?)\s*$", line)
+                if m:
+                    final_title = m.group(1)
+                    break
+            if not final_title:
+                final_title = resolved.stem
+        final_slug = (slug or "").strip() or resolved.stem
+        logger.info("从本地文件发布文章: %s（%d 字符）", resolved, len(raw))
+        return await self._publish_article(title=final_title, content=raw, slug=final_slug)
 
     async def _llm_get_comments(self, event: AstrMessageEvent) -> str:
         # size 必须 > 0，否则 Halo 会 WARN: Page size must be greater than 0
