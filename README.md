@@ -63,13 +63,13 @@
 
 ### 方式二：手动安装
 
-1. 下载本插件的版本压缩包（如 `astrbot_plugin_halo_manager-1.4.2.zip`）。
+1. 下载本插件的版本压缩包（如 `astrbot_plugin_halo_manager-1.4.3.zip`）。
 2. 打开 AstrBot 管理面板，进入 **插件管理 → 安装插件 → 从本地上传**，选择该 zip 安装；
    或者解压到插件目录：
 
    ```bash
    cd AstrBot/data/plugins/
-   unzip astrbot_plugin_halo_manager-1.4.2.zip
+   unzip astrbot_plugin_halo_manager-1.4.3.zip
    ```
 
 3. 在管理面板中重载插件使其生效。

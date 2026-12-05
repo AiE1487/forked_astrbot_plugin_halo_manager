@@ -8,22 +8,20 @@ from urllib.parse import quote
 import aiohttp
 from typing import Any, Dict, Optional
 
-# 导入所有标准 API
-from astrbot.api.all import *
-
-# 注意：pydantic 的 Field / dataclass 必须在 `from astrbot.api.all import *` 之后导入。
-# AstrBot 4.29.x 的 astrbot.api.all → astrbot.core.message.components 在 Python < 3.14 时
-# 会 `from pydantic.v1 import Field, ...`；星号导入会把先前导入的 pydantic v2 Field 覆盖成
-# pydantic v1 的 Field。pydantic v2 的 dataclass 不识别 v1 FieldInfo，会把整个 FieldInfo
-# 当作字段的默认值，插件加载时在 ToolSchema.validate_parameters 中抛 jsonschema
-# ValidationError: FieldInfo(...) is not of type 'object', 'boolean'。
+# 从公开命名空间显式导入（AstrBot v4.30.0+ 推荐写法）。
+# 不要改回 `from astrbot.api.all import *`：星号导入末尾的 message_components 在
+# Python < 3.14 时会 `from pydantic.v1 import Field, ...`，把先前导入的 pydantic v2
+# Field 覆盖成 v1 的 Field。pydantic v2 的 dataclass 不识别 v1 FieldInfo，会把整个
+# FieldInfo 当作字段的默认值，插件加载时在 ToolSchema.validate_parameters 中抛
+# jsonschema ValidationError: FieldInfo(...) is not of type 'object', 'boolean'。
 from pydantic import Field
 from pydantic.dataclasses import dataclass
 
-from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_context import AstrAgentContext
-from astrbot.core.message.components import Image
+from astrbot.api import FunctionTool, ToolExecResult, logger
+from astrbot.api.agents import AstrAgentContext, ContextWrapper
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.message_components import Image
+from astrbot.api.star import Context, Star
 
 # Halo API 常量
 API_CONTENT = "content.halo.run/v1alpha1"
@@ -669,14 +667,9 @@ class DeleteBlogCommentTool(FunctionTool[AstrAgentContext]):
         )
 
 
-@register(
-    "astrbot_plugin_halo_manager",
-    "AiE1487",
-    "Halo 2.x 博客管理插件",
-    "1.4.2",
-    "https://github.com/AiE1487/forked_astrbot_plugin_halo_manager"
-)
 class HaloManager(Star):
+    """Halo 2.x 博客管理插件（继承 Star 自动注册，插件元数据以 metadata.yaml 为准）。"""
+
     def __init__(self, context: Context, config: Dict[str, Any]):
         super().__init__(context)
         
@@ -918,7 +911,7 @@ class HaloManager(Star):
 
     # ================= Command / Tools =================
     
-    @command("publish_blog_post")
+    @filter.command("publish_blog_post")
     async def publish_post(self, event: AstrMessageEvent, title: str, content: str, slug: Optional[str] = None):
         """
         发布一篇新的博客文章。
@@ -929,7 +922,7 @@ class HaloManager(Star):
         """
         yield event.plain_result(await self._publish_article(title=title, content=content, slug=slug or ""))
 
-    @command("get_blog_comments")
+    @filter.command("get_blog_comments")
     async def get_comments(self, event: AstrMessageEvent):
         """获取博客最新的评论列表"""
         
@@ -963,7 +956,7 @@ class HaloManager(Star):
         msg_list.append("\n💡 让 AI 回复请说: '帮我回复评论 [ID] 内容...'")
         yield event.plain_result("\n".join(msg_list))
 
-    @command("reply_blog_comment")
+    @filter.command("reply_blog_comment")
     async def reply_comment(self, event: AstrMessageEvent, comment_id: str, content: str):
         """
         回复博客评论 (自动查找关联文章)
@@ -1568,7 +1561,7 @@ class HaloManager(Star):
         permalink = res.get("spec", {}).get("permalink", "")
         return f"上传成功，链接: {permalink}"
 
-    @command("upload_blog_image")
+    @filter.command("upload_blog_image")
     async def upload_image(self, event: AstrMessageEvent):
         """
         上传图片到博客。

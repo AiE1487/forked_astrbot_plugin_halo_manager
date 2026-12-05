@@ -1,8 +1,6 @@
 name: "halo_manager"
-version: "1.4.2"
+version: "1.4.3"
 author: "AiE1487"
 desc: "Halo 2.x 博客管理插件"
 repo: "https://github.com/AiE1487/forked_astrbot_plugin_halo_manager"
-
-
-
+astrbot_version: ">=4.30.0"
